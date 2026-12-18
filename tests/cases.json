@@ -1,0 +1,7 @@
+{
+  "rabbitmq_amqp_protocol": {
+    "arc": true,
+    "out": "tests/conformance/rabbitmq_amqp_protocol.out",
+    "src": "tests/conformance/rabbitmq_amqp_protocol.zan"
+  }
+}
