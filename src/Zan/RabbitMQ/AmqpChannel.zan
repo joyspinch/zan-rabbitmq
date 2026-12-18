@@ -34,6 +34,8 @@ public class AmqpChannel : IDisposable {
     private byte[] deliveryBodyBuf;
     private int deliveryBodyOffset;
     private object syncLock;
+    private long lastCloseTask;
+    private long lastDeliveryTask;
 
     public int ChannelId() { return this.channelId; }
     public bool IsOpen() { return this.open; }
@@ -665,7 +667,7 @@ public class AmqpChannel : IDisposable {
         if (toSignal != null) { toSignal.Signal(); }
         if (channelClosedByBroker) {
             if (ackConn != null) {
-                Task.Spawn(this.SendChannelCloseOkAsync(ackConn, this.channelId));
+                this.lastCloseTask = Task.Spawn(this.SendChannelCloseOkAsync(ackConn, this.channelId));
             }
             this.WakeRpcWaiters();
         }
@@ -736,7 +738,7 @@ public class AmqpChannel : IDisposable {
             }
         }
         if (c != null && c.handler != null) {
-            Task.Spawn(c.handler(this, msg));
+            this.lastDeliveryTask = Task.Spawn(c.handler(this, msg));
         }
     }
 }

@@ -38,6 +38,7 @@ public class AmqpConnection : IDisposable {
     private bool openOkReceived;
     private string closeReason;
     private IoPipe readPipe;
+    private TaskGroup bgTasks;
 
     public bool IsConnected() { return this.connected; }
     public int FrameMax() { return this.frameMax; }
@@ -70,6 +71,7 @@ public class AmqpConnection : IDisposable {
         this.openOkReceived = false;
         this.closeReason = "";
         this.readPipe = null;
+        this.bgTasks = new TaskGroup();
     }
 
     // 连接 RabbitMQ 服务端（使用默认端口 5672、guest/guest 凭据与根虚拟主机 /）
@@ -240,7 +242,7 @@ public class AmqpConnection : IDisposable {
         }
 
         // 2. 启动后台帧接收调度协程
-        Task.Spawn(conn.RunFrameLoopAsync());
+        conn.bgTasks.Add(Task.Spawn(conn.RunFrameLoopAsync()));
 
         // 3. 阻塞等待握手完成 (Open-Ok)，引用计数保护 connGate 避免与 Close 并发释放。
         Gate cg = null;
@@ -272,7 +274,7 @@ public class AmqpConnection : IDisposable {
 
         // 4. 启动心跳协程
         if (conn.heartbeatSec > 0) {
-            Task.Spawn(conn.RunHeartbeatLoopAsync());
+            conn.bgTasks.Add(Task.Spawn(conn.RunHeartbeatLoopAsync()));
         }
 
         return conn;
@@ -824,6 +826,9 @@ public class AmqpConnection : IDisposable {
         }
         if (closeCg != null) {
             closeCg.Close();
+        }
+        if (this.bgTasks != null) {
+            this.bgTasks.Dispose();
         }
     }
 
