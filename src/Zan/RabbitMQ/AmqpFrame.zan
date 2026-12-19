@@ -82,7 +82,7 @@ public class AmqpFrame {
         pkt[5] = (byte)((payloadLen >> 8) & 255);
         pkt[6] = (byte)(payloadLen & 255);
         if (payloadLen > 0) {
-            NativeMemory.Copy((nint)pkt + 7, (nint)payload, payloadLen);
+            Buffer.BlockCopy(payload, 0, pkt, 7, payloadLen);
         }
         pkt[total - 1] = (byte)AmqpConstants.FRAME_END;
         return pkt;

@@ -669,7 +669,7 @@ public class AmqpConnection : IDisposable {
                 if (nc < (long)(received + want)) { nc = (long)(received + want); }
                 if (nc > (long)totalLen) { nc = (long)totalLen; }
                 byte[] grown = new byte[(int)nc];
-                if (received > 0) { NativeMemory.Copy((nint)grown, (nint)buf, received); }
+                if (received > 0) { Buffer.BlockCopy(buf, 0, grown, 0, received); }
                 buf = grown;
                 cap = (int)nc;
             }

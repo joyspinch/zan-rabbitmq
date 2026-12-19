@@ -26,7 +26,7 @@ public class AmqpMessage {
 
     public string Body() {
         if (this.bodyBytes == null || this.bodyLen <= 0) { return ""; }
-        return NativeMemory.GetString((nint)this.bodyBytes, 0, this.bodyLen);
+        return Buffer.GetString(this.bodyBytes, 0, this.bodyLen);
     }
 
     public byte[] BodyBytes() {

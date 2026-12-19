@@ -289,7 +289,7 @@ public class AmqpChannel : IDisposable {
                 int chunk = bodyLen - offset;
                 if (chunk > frameMax) { chunk = frameMax; }
                 byte[] chunkBuf = new byte[chunk];
-                NativeMemory.Copy((nint)chunkBuf, (nint)body + offset, chunk);
+                Buffer.BlockCopy(body, offset, chunkBuf, 0, chunk);
                 frames.Add(AmqpFrame.Encode(AmqpConstants.FRAME_BODY, this.channelId, chunkBuf, chunk));
                 offset = offset + chunk;
             }
@@ -723,7 +723,7 @@ public class AmqpChannel : IDisposable {
         if (this.currentDelivery == null || this.deliveryBodyBuf == null || payload == null || payload.Length == 0) { return; }
         int chunk = payload.Length;
         if (chunk > this.deliveryBodyRemaining) { chunk = this.deliveryBodyRemaining; }
-        NativeMemory.Copy((nint)this.deliveryBodyBuf + (nint)this.deliveryBodyOffset, (nint)payload, chunk);
+        Buffer.BlockCopy(payload, 0, this.deliveryBodyBuf, this.deliveryBodyOffset, chunk);
         this.deliveryBodyOffset = this.deliveryBodyOffset + chunk;
         this.deliveryBodyRemaining = this.deliveryBodyRemaining - chunk;
 
