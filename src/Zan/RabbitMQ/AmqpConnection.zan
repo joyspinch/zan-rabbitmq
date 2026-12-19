@@ -445,58 +445,64 @@ public class AmqpConnection : IDisposable {
     private async void RunFrameLoopAsync() {
         byte[] hdrBuf = new byte[7];
         byte[] endBuf = new byte[1];
-        while (this.connected) {
-            int rHdr = await this.ReadExactAsync(hdrBuf, 7);
-            if (rHdr < 7) { break; }
+        try {
+            while (this.connected) {
+                int rHdr = await this.ReadExactAsync(hdrBuf, 7);
+                if (rHdr < 7) { break; }
 
-            AmqpFrame frame = AmqpFrame.DecodeHeader(hdrBuf, 0);
-            if (frame == null) { break; }
+                AmqpFrame frame = AmqpFrame.DecodeHeader(hdrBuf, 0);
+                if (frame == null) { break; }
 
-            // 帧长度预算：负值（无符号 4 字节长度读成 int 溢出）或超出协商
-            // frameMax 的帧只能是流损坏或对端攻击——此前照单全收，4 GiB
-            // 长度字段会把进程拖进巨分配甚至负数分配。
-            if (frame.length < 0 || frame.length > this.frameMax) { break; }
+                // 帧长度预算：负值（无符号 4 字节长度读成 int 溢出）或超出协商
+                // frameMax 的帧只能是流损坏或对端攻击——此前照单全收，4 GiB
+                // 长度字段会把进程拖进巨分配甚至负数分配。
+                if (frame.length < 0 || frame.length > this.frameMax) { break; }
 
-            byte[] payload = null;
-            if (frame.length > 0) {
-                if (frame.length <= 65536) {
-                    payload = new byte[frame.length];
-                    int rPayload = await this.ReadExactAsync(payload, frame.length);
-                    if (rPayload < frame.length) { break; }
-                } else {
-                    payload = await this.ReadIncrementalPayloadAsync(frame.length);
-                    if (payload == null) { break; }
-                }
-            }
-            frame.payload = payload;
-
-            // 读取并校验 1 字节结束符 0xCE
-            int rEnd = await this.ReadExactAsync(endBuf, 1);
-            if (rEnd < 1 || (endBuf[0] & 255) != AmqpConstants.FRAME_END) {
-                break;
-            }
-
-            if (frame.type == AmqpConstants.FRAME_HEARTBEAT) {
-                // 心跳帧直接响应
-                continue;
-            }
-
-            if (frame.channel == 0) {
-                await this.HandleConnectionFrameAsync(frame);
-            } else {
-                AmqpChannel ch = null;
-                lock (this.syncLock) {
-                    if (this.channels != null) {
-                        this.channels.TryGetValue(frame.channel, out ch);
+                byte[] payload = null;
+                if (frame.length > 0) {
+                    if (frame.length <= 65536) {
+                        payload = new byte[frame.length];
+                        int rPayload = await this.ReadExactAsync(payload, frame.length);
+                        if (rPayload < frame.length) { break; }
+                    } else {
+                        payload = await this.ReadIncrementalPayloadAsync(frame.length);
+                        if (payload == null) { break; }
                     }
                 }
-                if (ch != null) {
-                    ch.DispatchFrame(frame);
+                frame.payload = payload;
+
+                // 读取并校验 1 字节结束符 0xCE
+                int rEnd = await this.ReadExactAsync(endBuf, 1);
+                if (rEnd < 1 || (endBuf[0] & 255) != AmqpConstants.FRAME_END) {
+                    break;
+                }
+
+                if (frame.type == AmqpConstants.FRAME_HEARTBEAT) {
+                    // 心跳帧直接响应
+                    continue;
+                }
+
+                if (frame.channel == 0) {
+                    await this.HandleConnectionFrameAsync(frame);
+                } else {
+                    AmqpChannel ch = null;
+                    lock (this.syncLock) {
+                        if (this.channels != null) {
+                            this.channels.TryGetValue(frame.channel, out ch);
+                        }
+                    }
+                    if (ch != null) {
+                        ch.DispatchFrame(frame);
+                    }
                 }
             }
+        } catch (Exception ex) {
+            if (this.closeReason == null || this.closeReason.Length == 0) {
+                this.closeReason = ex.Message;
+            }
+        } finally {
+            this.Close();
         }
-
-        this.Close();
     }
 
     // 处理 0 号信道的连接控制帧

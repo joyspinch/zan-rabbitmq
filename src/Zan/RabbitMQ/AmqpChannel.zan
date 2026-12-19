@@ -435,26 +435,31 @@ public class AmqpChannel : IDisposable {
     public async void CloseAsync() {
         AmqpConnection c = this.conn;
         if (!this.open || c == null) { return; }
-        AmqpWriter w = new AmqpWriter();
-        w.WriteShort(AmqpConstants.CLASS_CHANNEL);
-        w.WriteShort(AmqpConstants.METHOD_CHANNEL_CLOSE);
-        w.WriteShort(AmqpConstants.REPLY_SUCCESS);
-        w.WriteShortString("Normal Shutdown");
-        w.WriteShort(0);
-        w.WriteShort(0);
-        byte[] pkt = AmqpFrame.Encode(AmqpConstants.FRAME_METHOD, this.channelId, w.ToBytes(), w.Length());
-        await c.SendRawAsync(pkt, pkt.Length);
-        Gate g = null;
-        lock (this.syncLock) {
-            this.open = false;
-            this.conn = null;
-            g = this.pendingRpcGate;
-            this.pendingRpcGate = null;
-        }
-        c.UnregisterChannel(this.channelId);
-        this.WakeRpcWaiters();
-        if (g != null) {
-            g.SignalAll();
+        try {
+            AmqpWriter w = new AmqpWriter();
+            w.WriteShort(AmqpConstants.CLASS_CHANNEL);
+            w.WriteShort(AmqpConstants.METHOD_CHANNEL_CLOSE);
+            w.WriteShort(AmqpConstants.REPLY_SUCCESS);
+            w.WriteShortString("Normal Shutdown");
+            w.WriteShort(0);
+            w.WriteShort(0);
+            byte[] pkt = AmqpFrame.Encode(AmqpConstants.FRAME_METHOD, this.channelId, w.ToBytes(), w.Length());
+            await c.SendRawAsync(pkt, pkt.Length);
+        } catch (Exception ex) {
+            this.rpcError = ex != null && ex.Message != null ? ex.Message : "Channel.Close failed";
+        } finally {
+            Gate g = null;
+            lock (this.syncLock) {
+                this.open = false;
+                this.conn = null;
+                g = this.pendingRpcGate;
+                this.pendingRpcGate = null;
+            }
+            c.UnregisterChannel(this.channelId);
+            this.WakeRpcWaiters();
+            if (g != null) {
+                g.SignalAll();
+            }
         }
     }
 
@@ -674,12 +679,17 @@ public class AmqpChannel : IDisposable {
     }
 
     private async void SendChannelCloseOkAsync(AmqpConnection c, int cid) {
-        AmqpWriter cw = new AmqpWriter();
-        cw.WriteShort(AmqpConstants.CLASS_CHANNEL);
-        cw.WriteShort(AmqpConstants.METHOD_CHANNEL_CLOSE_OK);
-        byte[] pkt = AmqpFrame.Encode(AmqpConstants.FRAME_METHOD, cid, cw.ToBytes(), cw.Length());
-        await c.SendRawAsync(pkt, pkt.Length);
-        c.UnregisterChannel(cid);
+        try {
+            AmqpWriter cw = new AmqpWriter();
+            cw.WriteShort(AmqpConstants.CLASS_CHANNEL);
+            cw.WriteShort(AmqpConstants.METHOD_CHANNEL_CLOSE_OK);
+            byte[] pkt = AmqpFrame.Encode(AmqpConstants.FRAME_METHOD, cid, cw.ToBytes(), cw.Length());
+            await c.SendRawAsync(pkt, pkt.Length);
+        } catch (Exception ex) {
+            this.rpcError = ex != null && ex.Message != null ? ex.Message : "Channel.Close-Ok failed";
+        } finally {
+            c.UnregisterChannel(cid);
+        }
     }
 
     private void HandleHeaderFrame(byte[] payload) {
