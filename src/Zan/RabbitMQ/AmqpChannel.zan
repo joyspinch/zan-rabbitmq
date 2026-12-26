@@ -250,37 +250,40 @@ public class AmqpChannel : IDisposable {
         return await this.BasicConsumeAsync(queue, true, handler);
     }
 
-    // 发布二进制消息 (单锁原子发送 Method 帧 -> Content Header 帧 -> Body 帧序列，杜绝并发帧交错)。
+    // 发布二进制消息 (单缓冲合并 Method + Content Header + Body 帧并一次写锁原子发出，消除多帧拷贝与多次系统调用)。
     public async bool BasicPublishBytesAsync(string exchange, string routingKey, byte[] body, int bodyLen, BasicProperties props) {
         AmqpConnection c = this.conn;
         if (!this.open || c == null) { return false; }
-        if (props == null) { props = BasicProperties.CreateDefault(); }
         if (body == null) { bodyLen = 0; }
         if (bodyLen < 0 || (body != null && bodyLen > body.Length)) { return false; }
 
-        List<byte[]> frames = new List<byte[]>();
+        int initCap = 160 + (bodyLen <= 65536 ? bodyLen : 65536);
+        AmqpWriter w = new AmqpWriter(initCap);
 
         // 1. 构造 Basic.Publish 方法帧 (Class 60, Method 40)
-        AmqpWriter mw = new AmqpWriter();
-        mw.WriteShort(AmqpConstants.CLASS_BASIC);
-        mw.WriteShort(AmqpConstants.METHOD_BASIC_PUBLISH);
-        mw.WriteShort(0); // ticket
-        mw.WriteShortString(exchange != null ? exchange : "");
-        mw.WriteShortString(routingKey != null ? routingKey : "");
-        mw.WriteBit(false); // mandatory
-        mw.WriteBit(false); // immediate
-        mw.FlushBits();
-        frames.Add(AmqpFrame.Encode(AmqpConstants.FRAME_METHOD, this.channelId, mw.ToBytes(), mw.Length()));
+        int mStart = w.BeginFrame(AmqpConstants.FRAME_METHOD, this.channelId);
+        w.WriteShort(AmqpConstants.CLASS_BASIC);
+        w.WriteShort(AmqpConstants.METHOD_BASIC_PUBLISH);
+        w.WriteShort(0); // ticket
+        w.WriteShortString(exchange != null ? exchange : "");
+        w.WriteShortString(routingKey != null ? routingKey : "");
+        w.WriteBit(false); // mandatory
+        w.WriteBit(false); // immediate
+        w.EndFrame(mStart);
 
         // 2. 构造 Content Header 帧 (Type 2: Class 60, Weight 0, BodySize 64-bit, Properties)
-        AmqpWriter hw = new AmqpWriter();
-        hw.WriteShort(AmqpConstants.CLASS_BASIC);
-        hw.WriteShort(0); // weight
-        hw.WriteLongLong((long)bodyLen); // body size
-        props.Encode(hw);
-        frames.Add(AmqpFrame.Encode(AmqpConstants.FRAME_HEADER, this.channelId, hw.ToBytes(), hw.Length()));
+        int hStart = w.BeginFrame(AmqpConstants.FRAME_HEADER, this.channelId);
+        w.WriteShort(AmqpConstants.CLASS_BASIC);
+        w.WriteShort(0); // weight
+        w.WriteLongLong((long)bodyLen); // body size
+        if (props != null) {
+            props.Encode(w);
+        } else {
+            BasicProperties.EncodeDefault(w);
+        }
+        w.EndFrame(hStart);
 
-        // 3. 构造 Content Body 帧序列 (Type 3: 按协商 frameMax 切分)
+        // 3. 构造 Content Body 帧序列 (Type 3: 按协商 frameMax 切分，直接切片写入避免临时 chunkBuf)
         if (bodyLen > 0) {
             int frameMax = c.FrameMax() - 8;
             if (frameMax <= 0) { frameMax = 131072; }
@@ -288,14 +291,16 @@ public class AmqpChannel : IDisposable {
             while (offset < bodyLen) {
                 int chunk = bodyLen - offset;
                 if (chunk > frameMax) { chunk = frameMax; }
-                byte[] chunkBuf = new byte[chunk];
-                Buffer.BlockCopy(body, offset, chunkBuf, 0, chunk);
-                frames.Add(AmqpFrame.Encode(AmqpConstants.FRAME_BODY, this.channelId, chunkBuf, chunk));
+                int bStart = w.BeginFrame(AmqpConstants.FRAME_BODY, this.channelId);
+                w.WriteBytesSlice(body, offset, chunk);
+                w.EndFrame(bStart);
                 offset = offset + chunk;
             }
         }
 
-        if (!await c.SendFramesAsync(frames)) {
+        int totalLen = w.Length();
+        int sent = await c.SendRawAsync(w.InternalBuffer(), totalLen);
+        if (sent < totalLen) {
             c.Close();
             return false;
         }
@@ -351,15 +356,15 @@ public class AmqpChannel : IDisposable {
             this.rpcError = "channel is closed";
             return false;
         }
-        AmqpWriter w = new AmqpWriter();
+        AmqpWriter w = new AmqpWriter(32);
+        int start = w.BeginFrame(AmqpConstants.FRAME_METHOD, this.channelId);
         w.WriteShort(AmqpConstants.CLASS_BASIC);
         w.WriteShort(AmqpConstants.METHOD_BASIC_ACK);
         w.WriteLongLong(deliveryTag);
         w.WriteBit(multiple);
-        w.FlushBits();
-        byte[] pkt = AmqpFrame.Encode(AmqpConstants.FRAME_METHOD, this.channelId, w.ToBytes(), w.Length());
+        w.EndFrame(start);
         try {
-            int sent = await c.SendRawAsync(pkt, pkt.Length);
+            int sent = await c.SendRawAsync(w.InternalBuffer(), w.Length());
             bool ok = sent > 0;
             if (!ok) { this.rpcError = "Basic.Ack send failed"; }
             return ok;
@@ -376,16 +381,16 @@ public class AmqpChannel : IDisposable {
             this.rpcError = "channel is closed";
             return false;
         }
-        AmqpWriter w = new AmqpWriter();
+        AmqpWriter w = new AmqpWriter(32);
+        int start = w.BeginFrame(AmqpConstants.FRAME_METHOD, this.channelId);
         w.WriteShort(AmqpConstants.CLASS_BASIC);
         w.WriteShort(AmqpConstants.METHOD_BASIC_NACK);
         w.WriteLongLong(deliveryTag);
         w.WriteBit(multiple);
         w.WriteBit(requeue);
-        w.FlushBits();
-        byte[] pkt = AmqpFrame.Encode(AmqpConstants.FRAME_METHOD, this.channelId, w.ToBytes(), w.Length());
+        w.EndFrame(start);
         try {
-            int sent = await c.SendRawAsync(pkt, pkt.Length);
+            int sent = await c.SendRawAsync(w.InternalBuffer(), w.Length());
             bool ok = sent > 0;
             if (!ok) { this.rpcError = "Basic.Nack send failed"; }
             return ok;
@@ -402,15 +407,15 @@ public class AmqpChannel : IDisposable {
             this.rpcError = "channel is closed";
             return false;
         }
-        AmqpWriter w = new AmqpWriter();
+        AmqpWriter w = new AmqpWriter(32);
+        int start = w.BeginFrame(AmqpConstants.FRAME_METHOD, this.channelId);
         w.WriteShort(AmqpConstants.CLASS_BASIC);
         w.WriteShort(AmqpConstants.METHOD_BASIC_REJECT);
         w.WriteLongLong(deliveryTag);
         w.WriteBit(requeue);
-        w.FlushBits();
-        byte[] pkt = AmqpFrame.Encode(AmqpConstants.FRAME_METHOD, this.channelId, w.ToBytes(), w.Length());
+        w.EndFrame(start);
         try {
-            int sent = await c.SendRawAsync(pkt, pkt.Length);
+            int sent = await c.SendRawAsync(w.InternalBuffer(), w.Length());
             bool ok = sent > 0;
             if (!ok) { this.rpcError = "Basic.Reject send failed"; }
             return ok;

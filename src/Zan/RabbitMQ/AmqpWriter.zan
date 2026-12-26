@@ -26,57 +26,55 @@ public class AmqpWriter {
     }
 
     public void WriteOctet(int val) {
-        this.FlushBits();
         this.writer.WriteUInt8(val);
     }
 
     public void WriteShort(int val) {
-        this.FlushBits();
         this.writer.WriteInt16BE(val);
     }
 
     public void WriteLong(int val) {
-        this.FlushBits();
         this.writer.WriteInt32BE(val);
     }
 
     public void WriteLongLong(long val) {
-        this.FlushBits();
         this.writer.WriteInt64BE(val);
     }
 
     public void WriteShortString(string s) {
-        this.FlushBits();
+        BinaryBufferWriter w = this.writer;
         if (s == null || s.Length == 0) {
-            this.writer.WriteUInt8(0);
+            w.WriteUInt8(0);
             return;
         }
         int slen = s.Length;
-        if (slen > 255) { slen = 255; }
-        this.writer.WriteUInt8(slen);
-        if (slen == s.Length) {
-            this.writer.WriteStringUtf8(s);
-        } else {
-            this.writer.WriteStringUtf8(s.Substring(0, slen));
+        if (slen <= 255) {
+            w.WriteUInt8(slen);
+            w.WriteStringUtf8(s);
+            return;
         }
+        w.WriteUInt8(255);
+        w.WriteStringUtf8(s.Substring(0, 255));
     }
 
     public void WriteLongString(string s) {
-        this.FlushBits();
-        if (s == null) {
-            this.writer.WriteInt32BE(0);
+        BinaryBufferWriter w = this.writer;
+        if (s == null || s.Length == 0) {
+            w.WriteInt32BE(0);
             return;
         }
-        this.writer.WriteInt32BE(s.Length);
-        if (s.Length > 0) {
-            this.writer.WriteStringUtf8(s);
-        }
+        w.WriteInt32BE(s.Length);
+        w.WriteStringUtf8(s);
     }
 
     public void WriteBytes(byte[] data, int dataLen) {
-        this.FlushBits();
         if (data == null || dataLen <= 0) { return; }
         this.writer.WriteBytes(data, 0, dataLen);
+    }
+
+    internal void WriteBytesSlice(byte[] data, int offset, int length) {
+        if (data == null || length <= 0) { return; }
+        this.writer.WriteBytes(data, offset, length);
     }
 
     public void WriteBit(bool bit) {
@@ -88,29 +86,62 @@ public class AmqpWriter {
         this.writer.FlushBits();
     }
 
-    // 写入标准 AMQP Field Table (嵌套表)
+    // 原地写入标准 AMQP Field Table（预留 4 字节长度并原地回填，避免临时 AmqpWriter 与二次拷贝）
     public void WriteTable(Dictionary<string, string> table) {
-        this.FlushBits();
+        BinaryBufferWriter w = this.writer;
         if (table == null || table.Count == 0) {
-            this.WriteLong(0);
+            w.WriteInt32BE(0);
             return;
         }
-        AmqpWriter tw = new AmqpWriter();
-        List<string> keys = table.Keys;
-        for (int i = 0; i < keys.Count; i = i + 1) {
-            string k = keys[i];
-            string v = table[k];
-            tw.WriteShortString(k);
-            tw.WriteOctet(83); // 'S' -> Long String
-            tw.WriteLongString(v);
+        w.WriteInt32BE(0);
+        int bodyStart = w.Position();
+        foreach (KeyValuePair<string, string> kv in table) {
+            string k = kv.Key;
+            string v = kv.Value;
+            if (k == null || k.Length == 0) {
+                w.WriteUInt8(0);
+            } else if (k.Length <= 255) {
+                w.WriteUInt8(k.Length);
+                w.WriteStringUtf8(k);
+            } else {
+                w.WriteUInt8(255);
+                w.WriteStringUtf8(k.Substring(0, 255));
+            }
+            w.WriteUInt8(83); // 'S' -> Long String
+            if (v == null || v.Length == 0) {
+                w.WriteInt32BE(0);
+            } else {
+                w.WriteInt32BE(v.Length);
+                w.WriteStringUtf8(v);
+            }
         }
-        byte[] tb = tw.ToBytes();
-        this.WriteLong(tb.Length);
-        this.WriteBytes(tb, tb.Length);
+        int bodyLen = w.Position() - bodyStart;
+        w.PatchInt32BE(bodyStart - 4, bodyLen);
+    }
+
+    // 帧头预留与原地长度回填（用于将 Method + Header + Body 连续编码到单一缓冲）
+    internal int BeginFrame(int type, int channel) {
+        BinaryBufferWriter w = this.writer;
+        w.WriteUInt8(type);
+        w.WriteInt16BE(channel);
+        w.WriteInt32BE(0);
+        return w.Position();
+    }
+
+    internal void EndFrame(int payloadStart) {
+        BinaryBufferWriter w = this.writer;
+        w.FlushBits();
+        int payloadLen = w.Position() - payloadStart;
+        w.PatchInt32BE(payloadStart - 4, payloadLen);
+        w.WriteUInt8(AmqpConstants.FRAME_END);
+    }
+
+    internal byte[] InternalBuffer() {
+        this.writer.FlushBits();
+        return this.writer.Buffer();
     }
 
     public byte[] ToBytes() {
-        this.FlushBits();
         return this.writer.ToArray();
     }
 }
