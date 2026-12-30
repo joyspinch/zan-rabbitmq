@@ -7,7 +7,7 @@ public class AmqpFrame {
     public int type;
     public int channel;
     public int length;
-    public byte[] payload;
+    public byte[]? payload;
 
     public AmqpFrame() {
         this.type = 0;
@@ -24,7 +24,7 @@ public class AmqpFrame {
     }
 
     // 编码 7 字节帧头：1 字节类型 + 2 字节频道 + 4 字节载荷长度。
-    public static byte[] EncodeHeader(int type, int channel, int payloadLength) {
+    public static byte[]? EncodeHeader(int type, int channel, int payloadLength) {
         if (type < 0 || type > 255) {
             throw new ArgumentOutOfRangeException("invalid AMQP frame type");
         }
@@ -46,7 +46,7 @@ public class AmqpFrame {
     }
 
     // 从缓冲区解码 7 字节帧头（拒绝负长度溢出帧）。
-    public static AmqpFrame DecodeHeader(byte[] buf, int offset) {
+    public static AmqpFrame? DecodeHeader(byte[] buf, int offset) {
         if (buf == null || offset < 0 || buf.Length < 7 || offset > buf.Length - 7) { return null; }
         int len = ((buf[offset + 3] & 255) << 24) | ((buf[offset + 4] & 255) << 16)
                 | ((buf[offset + 5] & 255) << 8) | (buf[offset + 6] & 255);

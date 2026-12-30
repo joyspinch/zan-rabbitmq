@@ -87,7 +87,7 @@ public class AmqpWriter {
     }
 
     // 原地写入标准 AMQP Field Table（预留 4 字节长度并原地回填，避免临时 AmqpWriter 与二次拷贝）
-    public void WriteTable(Dictionary<string, string> table) {
+    public void WriteTable(Dictionary<string, string>? table) {
         BinaryBufferWriter w = this.writer;
         if (table == null || table.Count == 0) {
             w.WriteInt32BE(0);

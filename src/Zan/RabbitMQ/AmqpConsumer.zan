@@ -1,9 +1,6 @@
-using System;
 
 namespace Zan.RabbitMQ;
 
-// AMQP 消息消费异步处理委托。
-public async delegate void AmqpMessageHandler(AmqpChannel channel, AmqpMessage msg);
 
 // 消费者注册与回调绑定模型。
 public class AmqpConsumer {
