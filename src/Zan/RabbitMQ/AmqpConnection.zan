@@ -206,7 +206,7 @@ public class AmqpConnection : IDisposable {
         if (heartbeatSec > 0) { conn.heartbeatSec = heartbeatSec; }
 
         Socket.Initialize();
-        TcpClient client = await TcpClient.ConnectAsync(conn.host, conn.port);
+        TcpClient? client = await TcpClient.ConnectAsync(conn.host, conn.port);
         if (client == null) {
             conn.Close();
             return null;
@@ -221,7 +221,7 @@ public class AmqpConnection : IDisposable {
 
         if (useTls) {
             TlsContext ctx = TlsContext.CreateClient();
-            TlsStream ts = await TlsStream.ConnectAsync(ctx, s, conn.host, 10000);
+            TlsStream? ts = await TlsStream.ConnectAsync(ctx, s, conn.host, 10000);
             if (ts == null) {
                 ctx.Free();
                 conn.Close();
@@ -708,7 +708,7 @@ public class AmqpConnection : IDisposable {
         try {
             if (ts != null) {
                 int n = 0;
-                HttpDeadlineToken watch = (readTimeoutMs > 0 && s >= 0) ? HttpDeadline.Arm(s, readTimeoutMs) : null;
+                HttpDeadlineToken? watch = (readTimeoutMs > 0 && s >= 0) ? HttpDeadline.Arm(s, readTimeoutMs) : null;
                 try {
                     n = await ts.RecvBytesAsync(outBuf, dstOffset, maxCount);
                 } finally {
