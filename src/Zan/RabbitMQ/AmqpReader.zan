@@ -9,11 +9,11 @@ namespace Zan.RabbitMQ;
 public class AmqpReader {
     private BinaryBufferReader reader;
 
-    public AmqpReader(byte[] buf) {
+    public AmqpReader(byte[]? buf) {
         this.reader = new BinaryBufferReader(buf);
     }
 
-    public AmqpReader(byte[] buf, int offset, int length) {
+    public AmqpReader(byte[]? buf, int offset, int length) {
         this.reader = new BinaryBufferReader(buf, offset, length);
     }
 

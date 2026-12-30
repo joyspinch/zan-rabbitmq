@@ -10,7 +10,7 @@ public class AmqpMessage {
     public long deliveryTag;
     public bool redelivered;
     public BasicProperties properties;
-    public byte[] bodyBytes;
+    public byte[]? bodyBytes;
     public int bodyLen;
 
     public AmqpMessage() {
@@ -30,7 +30,7 @@ public class AmqpMessage {
     }
 
     public byte[] BodyBytes() {
-        return this.bodyBytes;
+        return this.bodyBytes!;
     }
 
     public int BodyLength() {

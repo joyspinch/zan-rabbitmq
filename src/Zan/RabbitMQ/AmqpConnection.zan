@@ -18,8 +18,8 @@ public class AmqpConnection : IDisposable {
     private bool useTls;
     private bool connected;
     private nint sock;
-    private TlsContext tlsCtx;
-    private TlsStream tls;
+    private TlsContext? tlsCtx;
+    private TlsStream? tls;
     // 协程安全发送门锁与同步信道表均由私有 syncLock 保护，彻底消除 OS Mutex 销毁竞态。
     private object syncLock;
     private bool sendBusy;
@@ -29,15 +29,15 @@ public class AmqpConnection : IDisposable {
     private int heartbeatSec;
     private int nextChannelId;
 
-    private Dictionary<int, AmqpChannel> channels;
-    private Gate connGate;
+    private Dictionary<int, AmqpChannel>? channels;
+    private Gate? connGate;
     private int connGateWaiters;
-    private Gate hbGate;
+    private Gate? hbGate;
     private int ioUsers;
     private bool closed;
     private bool openOkReceived;
     private string closeReason;
-    private IoPipe readPipe;
+    private IoPipe? readPipe;
     private TaskGroup bgTasks;
 
     public bool IsConnected() { return this.connected; }
@@ -75,17 +75,17 @@ public class AmqpConnection : IDisposable {
     }
 
     // 连接 RabbitMQ 服务端（使用默认端口 5672、guest/guest 凭据与根虚拟主机 /）
-    public static async AmqpConnection ConnectAsync(string host) {
+    public static async AmqpConnection? ConnectAsync(string host) {
         return await AmqpConnection.ConnectAsync(host, AmqpConstants.DEFAULT_PORT, "guest", "guest", "/");
     }
 
     // 连接 RabbitMQ 服务端（指定端口，使用默认 guest/guest 凭据与根虚拟主机 /）
-    public static async AmqpConnection ConnectAsync(string host, int port) {
+    public static async AmqpConnection? ConnectAsync(string host, int port) {
         return await AmqpConnection.ConnectAsync(host, port, "guest", "guest", "/");
     }
 
     // 从标准 AMQP URI 连接串 (如 amqp://user:pass@host:5672/vhost 或 amqps://...) 连接
-    public static async AmqpConnection ConnectUriAsync(string uri) {
+    public static async AmqpConnection? ConnectUriAsync(string uri) {
         if (uri == null || uri.Length == 0) { return null; }
         bool useTls = false;
         string rest = uri;
@@ -193,106 +193,106 @@ public class AmqpConnection : IDisposable {
     }
 
     // 连接 RabbitMQ 服务端并完成标准 AMQP 握手全流程
-    public static async AmqpConnection ConnectAsync(string host, int port, string user, string password, string virtualHost) {
+    public static async AmqpConnection? ConnectAsync(string host, int port, string user, string password, string virtualHost) {
         return await AmqpConnection.ConnectAsync(host, port, user, password, virtualHost, false, 0);
     }
 
-    public static async AmqpConnection ConnectAsync(string host, int port, string user, string password, string virtualHost, bool useTls, int heartbeatSec) {
+    public static async AmqpConnection? ConnectAsync(string host, int port, string user, string password, string virtualHost, bool useTls, int heartbeatSec) {
         if (host == null || host.Length == 0 || AmqpConnection.HasControlOrSpace(host)) { return null; }
         if (port < 0 || port > 65535) { return null; }
         // 防止 SASL PLAIN (\0user\0password) 注入内嵌 NUL 字节篡改认证身份
         if (AmqpConnection.ContainsNul(user) || AmqpConnection.ContainsNul(password) || AmqpConnection.ContainsNul(virtualHost)) { return null; }
-        AmqpConnection conn = new AmqpConnection(host, port, user, password, virtualHost, useTls);
-        if (heartbeatSec > 0) { conn.heartbeatSec = heartbeatSec; }
+        AmqpConnection? conn = new AmqpConnection(host, port, user, password, virtualHost, useTls);
+        if (heartbeatSec > 0) { conn!.heartbeatSec = heartbeatSec; }
 
         Socket.Initialize();
-        TcpClient? client = await TcpClient.ConnectAsync(conn.host, conn.port);
+        TcpClient? client = await TcpClient.ConnectAsync(conn!.host, conn!.port);
         if (client == null) {
-            conn.Close();
+            conn!.Close();
             return null;
         }
         nint s = client.GetSocket();
         if (s < 0) {
-            conn.Close();
+            conn!.Close();
             return null;
         }
-        conn.sock = s;
+        conn!.sock = s;
         Socket.SetNoDelay(s);
 
         if (useTls) {
             TlsContext ctx = TlsContext.CreateClient();
-            TlsStream? ts = await TlsStream.ConnectAsync(ctx, s, conn.host, 10000);
+            TlsStream? ts = await TlsStream.ConnectAsync(ctx, s, conn!.host, 10000);
             if (ts == null) {
                 ctx.Free();
-                conn.Close();
+                conn!.Close();
                 return null;
             }
-            conn.tlsCtx = ctx;
-            conn.tls = ts;
+            conn!.tlsCtx = ctx;
+            conn!.tls = ts;
         }
 
-        conn.connected = true;
+        conn!.connected = true;
 
         // 1. 发送 8 字节协议头部 (AMQP\x00\x00\x09\x01)
         byte[] protoHdr = AmqpConstants.PROTOCOL_HEADER.ToBytes();
-        int sp = await conn.SendRawAsync(protoHdr, protoHdr.Length);
+        int sp = await conn!.SendRawAsync(protoHdr, protoHdr.Length);
         if (sp < protoHdr.Length) {
-            conn.Close();
+            conn!.Close();
             return null;
         }
 
         // 2. 启动后台帧接收调度协程
-        conn.bgTasks.Add(Task.Spawn(conn.RunFrameLoopAsync()));
+        conn!.bgTasks.Add(Task.Spawn(conn!.RunFrameLoopAsync()));
 
         // 3. 阻塞等待握手完成 (Open-Ok)，引用计数保护 connGate 避免与 Close 并发释放。
-        Gate cg = null;
+        Gate? cg = null;
         lock (conn) {
-            if (!conn.closed && !conn.openOkReceived && conn.connGate != null) {
-                cg = conn.connGate;
-                conn.connGateWaiters = conn.connGateWaiters + 1;
+            if (!conn!.closed && !conn!.openOkReceived && conn!.connGate != null) {
+                cg = conn!.connGate;
+                conn!.connGateWaiters = conn!.connGateWaiters + 1;
             }
         }
         if (cg != null) {
             try {
                 await cg.Wait(15000);
             } finally {
-                Gate closeCg = null;
+                Gate? closeCg = null;
                 lock (conn) {
-                    conn.connGateWaiters = conn.connGateWaiters - 1;
-                    if (conn.closed && conn.connGateWaiters == 0 && conn.connGate == cg) {
-                        closeCg = conn.connGate;
-                        conn.connGate = null;
+                    conn!.connGateWaiters = conn!.connGateWaiters - 1;
+                    if (conn!.closed && conn!.connGateWaiters == 0 && conn!.connGate == cg) {
+                        closeCg = conn!.connGate;
+                        conn!.connGate = null;
                     }
                 }
                 if (closeCg != null) { closeCg.Close(); }
             }
         }
-        if (!conn.openOkReceived) {
-            conn.Close();
+        if (!conn!.openOkReceived) {
+            conn!.Close();
             return null;
         }
 
         // 4. 启动心跳协程
-        if (conn.heartbeatSec > 0) {
-            conn.bgTasks.Add(Task.Spawn(conn.RunHeartbeatLoopAsync()));
+        if (conn!.heartbeatSec > 0) {
+            conn!.bgTasks.Add(Task.Spawn(conn!.RunHeartbeatLoopAsync()));
         }
 
         return conn;
     }
 
     // 申请创建新的逻辑信道 (Channel.Open -> Channel.Open-Ok)
-    public async AmqpChannel CreateChannelAsync() {
+    public async AmqpChannel? CreateChannelAsync() {
         if (!this.connected) { return null; }
         int cid = 0;
-        AmqpChannel ch = null;
+        AmqpChannel? ch = null;
         lock (this.syncLock) {
             if (!this.connected || this.channels == null) { return null; }
             int maxCid = this.channelMax > 0 && this.channelMax <= 65535 ? this.channelMax : 65535;
-            if (this.channels.Count >= maxCid) { return null; }
+            if (this.channels!.Count >= maxCid) { return null; }
             int cand = this.nextChannelId;
             for (int tries = 0; tries < maxCid; tries = tries + 1) {
                 if (cand < 1 || cand > maxCid) { cand = 1; }
-                if (!this.channels.ContainsKey(cand)) {
+                if (!this.channels!.ContainsKey(cand)) {
                     cid = cand;
                     this.nextChannelId = cand + 1;
                     if (this.nextChannelId > maxCid) { this.nextChannelId = 1; }
@@ -318,14 +318,14 @@ public class AmqpConnection : IDisposable {
     internal void UnregisterChannel(int cid) {
         lock (this.syncLock) {
             if (this.channels != null) {
-                this.channels.Remove(cid);
+                this.channels!.Remove(cid);
             }
         }
     }
 
     private async bool AcquireSendLockAsync() {
         while (true) {
-            AsyncGate gate = null;
+            AsyncGate? gate = null;
             lock (this.syncLock) {
                 if (!this.connected) { return false; }
                 if (!this.sendBusy) {
@@ -344,7 +344,7 @@ public class AmqpConnection : IDisposable {
     }
 
     private void ReleaseSendLock() {
-        AsyncGate next = null;
+        AsyncGate? next = null;
         lock (this.syncLock) {
             this.sendBusy = false;
             if (this.sendWaiters != null && this.sendWaiters.Count() > 0) {
@@ -355,10 +355,10 @@ public class AmqpConnection : IDisposable {
     }
 
     private void ReleaseIoUser() {
-        TlsStream ts = null;
-        TlsContext tctx = null;
+        TlsStream? ts = null;
+        TlsContext? tctx = null;
         nint s = -1;
-        IoPipe closePipe = null;
+        IoPipe? closePipe = null;
         lock (this.syncLock) {
             this.ioUsers = this.ioUsers - 1;
             if (this.closed && this.ioUsers == 0) {
@@ -383,7 +383,7 @@ public class AmqpConnection : IDisposable {
         if (!this.connected || data == null || len <= 0) { return -1; }
         if (!await this.AcquireSendLockAsync()) { return -1; }
         int sent = 0;
-        TlsStream ts = null;
+        TlsStream? ts = null;
         nint s = -1;
         bool acquiredIo = false;
         try {
@@ -411,7 +411,7 @@ public class AmqpConnection : IDisposable {
     internal async bool SendFramesAsync(List<byte[]> frames) {
         if (!this.connected || frames == null || frames.Count == 0) { return false; }
         if (!await this.AcquireSendLockAsync()) { return false; }
-        TlsStream ts = null;
+        TlsStream? ts = null;
         nint s = -1;
         bool acquiredIo = false;
         try {
@@ -450,7 +450,7 @@ public class AmqpConnection : IDisposable {
                 int rHdr = await this.ReadExactAsync(hdrBuf, 7);
                 if (rHdr < 7) { break; }
 
-                AmqpFrame frame = AmqpFrame.DecodeHeader(hdrBuf, 0);
+                AmqpFrame? frame = AmqpFrame.DecodeHeader(hdrBuf, 0);
                 if (frame == null) { break; }
 
                 // 帧长度预算：负值（无符号 4 字节长度读成 int 溢出）或超出协商
@@ -458,7 +458,7 @@ public class AmqpConnection : IDisposable {
                 // 长度字段会把进程拖进巨分配甚至负数分配。
                 if (frame.length < 0 || frame.length > this.frameMax) { break; }
 
-                byte[] payload = null;
+                byte[]? payload = null;
                 if (frame.length > 0) {
                     if (frame.length <= 65536) {
                         payload = new byte[frame.length];
@@ -485,10 +485,11 @@ public class AmqpConnection : IDisposable {
                 if (frame.channel == 0) {
                     await this.HandleConnectionFrameAsync(frame);
                 } else {
-                    AmqpChannel ch = null;
+                    AmqpChannel? ch = null;
                     lock (this.syncLock) {
                         if (this.channels != null) {
-                            this.channels.TryGetValue(frame.channel, out ch);
+                            AmqpChannel chTmp;
+                            if (this.channels!.TryGetValue(frame.channel, out chTmp)) { ch = chTmp; }
                         }
                     }
                     if (ch != null) {
@@ -507,7 +508,7 @@ public class AmqpConnection : IDisposable {
 
     // 处理 0 号信道的连接控制帧
     private async Task HandleConnectionFrameAsync(AmqpFrame frame) {
-        if (frame.type != AmqpConstants.FRAME_METHOD || frame.payload == null || frame.payload.Length < 4) {
+        if (frame.type != AmqpConstants.FRAME_METHOD || frame.payload == null || frame.payload!.Length < 4) {
             return;
         }
         AmqpReader r = new AmqpReader(frame.payload);
@@ -584,7 +585,7 @@ public class AmqpConnection : IDisposable {
             await this.SendRawAsync(openPkt, openPkt.Length);
         } else if (cls == AmqpConstants.CLASS_CONNECTION && mtd == AmqpConstants.METHOD_CONNECTION_OPEN_OK) {
             // 握手成功
-            Gate cg = null;
+            Gate? cg = null;
             lock (this.syncLock) {
                 this.openOkReceived = true;
                 cg = this.connGate;
@@ -602,19 +603,19 @@ public class AmqpConnection : IDisposable {
             byte[] closeOkPkt = AmqpFrame.Encode(AmqpConstants.FRAME_METHOD, 0, cw.ToBytes(), cw.Length());
             await this.SendRawAsync(closeOkPkt, closeOkPkt.Length);
 
-            Gate cg = null;
+            Gate? cg = null;
             lock (this.syncLock) {
                 this.connected = false;
                 cg = this.connGate;
-                if (this.hbGate != null) { this.hbGate.SignalAll(); }
+                if (this.hbGate != null) { this.hbGate!.SignalAll(); }
             }
             if (cg != null) { cg.SignalAll(); }
         } else if (cls == AmqpConstants.CLASS_CONNECTION && mtd == AmqpConstants.METHOD_CONNECTION_CLOSE_OK) {
-            Gate cg = null;
+            Gate? cg = null;
             lock (this.syncLock) {
                 this.connected = false;
                 cg = this.connGate;
-                if (this.hbGate != null) { this.hbGate.SignalAll(); }
+                if (this.hbGate != null) { this.hbGate!.SignalAll(); }
             }
             if (cg != null) { cg.SignalAll(); }
         }
@@ -654,7 +655,7 @@ public class AmqpConnection : IDisposable {
     }
 
     // 增量分配/读取大于 64 KiB 的 AMQP 帧载荷，防止对端仅凭 7 字节帧头诱导一次巨额预分配。
-    private async byte[] ReadIncrementalPayloadAsync(int totalLen) {
+    private async byte[]? ReadIncrementalPayloadAsync(int totalLen) {
         if (totalLen <= 0) { return null; }
         int cap = 65536;
         if (cap > totalLen) { cap = totalLen; }
@@ -683,15 +684,15 @@ public class AmqpConnection : IDisposable {
     // 读取 1..maxCount 字节：明文 TCP 复用连接级 IoPipe（零临时 byte[] 且合并帧头/载荷/帧尾系统调用）。
     private async int ReadSomeAsync(byte[] outBuf, int dstOffset, int maxCount, int readTimeoutMs) {
         if (outBuf == null || maxCount <= 0) { return 0; }
-        if (this.readPipe != null && this.readPipe.ReadableBytes() > 0) {
-            int avail = this.readPipe.ReadableBytes();
+        if (this.readPipe != null && this.readPipe!.ReadableBytes() > 0) {
+            int avail = this.readPipe!.ReadableBytes();
             int take = maxCount < avail ? maxCount : avail;
-            return this.readPipe.Read(outBuf, dstOffset, take);
+            return this.readPipe!.Read(outBuf, dstOffset, take);
         }
 
-        TlsStream ts = null;
+        TlsStream? ts = null;
         nint s = -1;
-        IoPipe pipe = null;
+        IoPipe? pipe = null;
         lock (this.syncLock) {
             if (!this.connected || this.closed) { return -1; }
             ts = this.tls;
@@ -717,22 +718,22 @@ public class AmqpConnection : IDisposable {
                 if (watch != null && HttpDeadline.Expired(watch)) { n = 0; }
                 return n > 0 ? n : -1;
             }
-            int wcap = pipe.ContiguousWritable();
+            int wcap = pipe!.ContiguousWritable();
             if (wcap <= 0) { return -1; }
             int rn = readTimeoutMs > 0
-                ? await Socket.RecvPtrAsync(s, pipe.WritePtr(), wcap, readTimeoutMs)
-                : await Socket.RecvPtrAsync(s, pipe.WritePtr(), wcap);
+                ? await Socket.RecvPtrAsync(s, pipe!.WritePtr(), wcap, readTimeoutMs)
+                : await Socket.RecvPtrAsync(s, pipe!.WritePtr(), wcap);
             if (rn <= 0) { return -1; }
-            pipe.AdvanceWriter(rn);
+            pipe!.AdvanceWriter(rn);
             int take = maxCount < rn ? maxCount : rn;
-            return pipe.Read(outBuf, dstOffset, take);
+            return pipe!.Read(outBuf, dstOffset, take);
         } finally {
             this.ReleaseIoUser();
         }
     }
 
     // 从套接字读取精确指定字节数（明文 TCP 经 IoPipe 缓冲直收，零临时 byte[] 分配）
-    private async int ReadExactAsync(byte[] outBuf, int count) {
+    private async int ReadExactAsync(byte[]? outBuf, int count) {
         if (outBuf == null || count <= 0) { return 0; }
         int received = 0;
         int readTimeoutMs = this.heartbeatSec > 0 ? this.heartbeatSec * 2000 : 0;
@@ -763,15 +764,15 @@ public class AmqpConnection : IDisposable {
     }
 
     public void Close() {
-        TlsStream ts = null;
-        TlsContext tctx = null;
+        TlsStream? ts = null;
+        TlsContext? tctx = null;
         nint s = -1;
         nint shutSock = -1;
-        IoPipe closePipe = null;
-        List<AmqpChannel> toDispose = null;
-        List<AsyncGate> toWake = null;
-        Gate signalCg = null;
-        Gate closeCg = null;
+        IoPipe? closePipe = null;
+        List<AmqpChannel>? toDispose = null;
+        List<AsyncGate>? toWake = null;
+        Gate? signalCg = null;
+        Gate? closeCg = null;
         lock (this.syncLock) {
             this.connected = false;
             this.closed = true;
@@ -792,15 +793,15 @@ public class AmqpConnection : IDisposable {
                 this.connGate = null;
             }
             if (this.hbGate != null) {
-                this.hbGate.SignalAll();
+                this.hbGate!.SignalAll();
             }
             if (this.channels != null) {
                 toDispose = new List<AmqpChannel>();
-                List<int> keys = this.channels.Keys;
+                List<int> keys = this.channels!.Keys;
                 for (int i = 0; i < keys.Count; i = i + 1) {
                     toDispose.Add(this.channels[keys[i]]);
                 }
-                this.channels.Clear();
+                this.channels!.Clear();
                 this.channels = null;
             }
             if (this.sendWaiters != null && this.sendWaiters.Count() > 0) {

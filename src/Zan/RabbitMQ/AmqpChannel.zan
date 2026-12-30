@@ -7,9 +7,9 @@ namespace Zan.RabbitMQ;
 // AMQP 0-9-1 多路复用虚拟信道与协议方法交互接口。
 public class AmqpChannel : IDisposable {
     private int channelId;
-    private weak AmqpConnection conn;
+    private weak AmqpConnection? conn;
     private bool open;
-    private Gate pendingRpcGate;
+    private Gate? pendingRpcGate;
     private bool rpcBusy;
     private Queue<AsyncGate> rpcWaiters;
     private int expectedClass;
@@ -21,17 +21,17 @@ public class AmqpChannel : IDisposable {
     private int consumerCount;
 
     // Basic.Consume-Ok 到达瞬间原子注册的待绑定消费者（防 Consume-Ok 后紧随 Basic.Deliver 丢失）
-    private string pendingConsumerQueue;
+    private string? pendingConsumerQueue;
     private bool pendingConsumerAutoAck;
-    private AmqpMessageHandler pendingConsumerHandler;
+    private AmqpMessageHandler? pendingConsumerHandler;
 
     // 活跃消费者表：consumerTag -> AmqpConsumer
-    private Dictionary<string, AmqpConsumer> consumers;
+    private Dictionary<string, AmqpConsumer>? consumers;
 
     // 当前正在组装的多帧投递消息
-    private AmqpMessage currentDelivery;
+    private AmqpMessage? currentDelivery;
     private int deliveryBodyRemaining;
-    private byte[] deliveryBodyBuf;
+    private byte[]? deliveryBodyBuf;
     private int deliveryBodyOffset;
     private object syncLock;
     private long lastCloseTask;
@@ -222,7 +222,7 @@ public class AmqpChannel : IDisposable {
     }
 
     // 发布字符串消息 (Basic.Publish + Header + Body)
-    public async bool BasicPublishAsync(string exchange, string routingKey, string body, BasicProperties props) {
+    public async bool BasicPublishAsync(string exchange, string routingKey, string body, BasicProperties? props) {
         if (body == null) { body = ""; }
         byte[] b = body.ToBytes();
         return await this.BasicPublishBytesAsync(exchange, routingKey, b, b.Length, props);
@@ -251,8 +251,8 @@ public class AmqpChannel : IDisposable {
     }
 
     // 发布二进制消息 (单缓冲合并 Method + Content Header + Body 帧并一次写锁原子发出，消除多帧拷贝与多次系统调用)。
-    public async bool BasicPublishBytesAsync(string exchange, string routingKey, byte[] body, int bodyLen, BasicProperties props) {
-        AmqpConnection c = this.conn;
+    public async bool BasicPublishBytesAsync(string exchange, string routingKey, byte[] body, int bodyLen, BasicProperties? props) {
+        AmqpConnection? c = this.conn;
         if (!this.open || c == null) { return false; }
         if (body == null) { bodyLen = 0; }
         if (bodyLen < 0 || (body != null && bodyLen > body.Length)) { return false; }
@@ -351,7 +351,7 @@ public class AmqpChannel : IDisposable {
 
     // 确认单条或多条已接收消息 (Basic.Ack)；返回是否发送成功（失败时写入 LastError）。
     public async bool BasicAckAsync(long deliveryTag, bool multiple) {
-        AmqpConnection c = this.conn;
+        AmqpConnection? c = this.conn;
         if (!this.open || c == null) {
             this.rpcError = "channel is closed";
             return false;
@@ -376,7 +376,7 @@ public class AmqpChannel : IDisposable {
 
     // 否定并拒绝单条或多条消息 (Basic.Nack - RabbitMQ 扩展)；返回是否发送成功。
     public async bool BasicNackAsync(long deliveryTag, bool multiple, bool requeue) {
-        AmqpConnection c = this.conn;
+        AmqpConnection? c = this.conn;
         if (!this.open || c == null) {
             this.rpcError = "channel is closed";
             return false;
@@ -402,7 +402,7 @@ public class AmqpChannel : IDisposable {
 
     // 拒绝单条消息 (Basic.Reject)；返回是否发送成功。
     public async bool BasicRejectAsync(long deliveryTag, bool requeue) {
-        AmqpConnection c = this.conn;
+        AmqpConnection? c = this.conn;
         if (!this.open || c == null) {
             this.rpcError = "channel is closed";
             return false;
@@ -438,7 +438,7 @@ public class AmqpChannel : IDisposable {
 
     // 关闭信道 (Channel.Close)
     public async void CloseAsync() {
-        AmqpConnection c = this.conn;
+        AmqpConnection? c = this.conn;
         if (!this.open || c == null) { return; }
         try {
             AmqpWriter w = new AmqpWriter();
@@ -453,7 +453,7 @@ public class AmqpChannel : IDisposable {
         } catch (Exception ex) {
             this.rpcError = ex != null && ex.Message != null ? ex.Message : "Channel.Close failed";
         } finally {
-            Gate g = null;
+            Gate? g = null;
             lock (this.syncLock) {
                 this.open = false;
                 this.conn = null;
@@ -469,8 +469,8 @@ public class AmqpChannel : IDisposable {
     }
 
     public void Dispose() {
-        AmqpConnection c = null;
-        Gate g = null;
+        AmqpConnection? c = null;
+        Gate? g = null;
         lock (this.syncLock) {
             this.open = false;
             c = this.conn;
@@ -480,7 +480,7 @@ public class AmqpChannel : IDisposable {
             this.pendingConsumerQueue = null;
             this.pendingConsumerHandler = null;
             if (this.consumers != null) {
-                this.consumers.Clear();
+                this.consumers!.Clear();
                 this.consumers = null;
             }
         }
@@ -495,7 +495,7 @@ public class AmqpChannel : IDisposable {
 
     private async bool AcquireRpcLockAsync() {
         while (true) {
-            AsyncGate gate = null;
+            AsyncGate? gate = null;
             lock (this.syncLock) {
                 if (!this.open) { return false; }
                 if (!this.rpcBusy) {
@@ -514,7 +514,7 @@ public class AmqpChannel : IDisposable {
     }
 
     private void ReleaseRpcLock() {
-        AsyncGate next = null;
+        AsyncGate? next = null;
         lock (this.syncLock) {
             this.rpcBusy = false;
             if (this.rpcWaiters != null && this.rpcWaiters.Count() > 0) {
@@ -525,7 +525,7 @@ public class AmqpChannel : IDisposable {
     }
 
     private void WakeRpcWaiters() {
-        List<AsyncGate> toWake = null;
+        List<AsyncGate>? toWake = null;
         lock (this.syncLock) {
             if (this.rpcWaiters != null && this.rpcWaiters.Count() > 0) {
                 toWake = new List<AsyncGate>();
@@ -543,7 +543,7 @@ public class AmqpChannel : IDisposable {
 
     // 同步等待特定 RPC 方法回复（已持有信道 RPC 串行锁时调用，每次 RPC 使用独立 Gate 防陈旧信号串扰）
     private async bool ExecuteRpcLockedAsync(byte[] methodPayload, int expectClass, int expectMethod) {
-        AmqpConnection c = null;
+        AmqpConnection? c = null;
         Gate g = new Gate();
         lock (this.syncLock) {
             c = this.conn;
@@ -603,7 +603,7 @@ public class AmqpChannel : IDisposable {
         }
     }
 
-    private void HandleMethodFrame(byte[] payload) {
+    private void HandleMethodFrame(byte[]? payload) {
         if (payload == null || payload.Length < 4) { return; }
         AmqpReader r = new AmqpReader(payload);
         int cls = r.ReadShort();
@@ -615,11 +615,11 @@ public class AmqpChannel : IDisposable {
             this.deliveryBodyRemaining = 0;
             this.deliveryBodyOffset = 0;
             this.currentDelivery = new AmqpMessage();
-            this.currentDelivery.consumerTag = r.ReadShortString();
-            this.currentDelivery.deliveryTag = r.ReadLongLong();
-            this.currentDelivery.redelivered = r.ReadBit();
-            this.currentDelivery.exchange = r.ReadShortString();
-            this.currentDelivery.routingKey = r.ReadShortString();
+            this.currentDelivery!.consumerTag = r.ReadShortString();
+            this.currentDelivery!.deliveryTag = r.ReadLongLong();
+            this.currentDelivery!.redelivered = r.ReadBit();
+            this.currentDelivery!.exchange = r.ReadShortString();
+            this.currentDelivery!.routingKey = r.ReadShortString();
             return;
         }
 
@@ -650,9 +650,9 @@ public class AmqpChannel : IDisposable {
             }
         }
 
-        Gate toSignal = null;
+        Gate? toSignal = null;
         bool channelClosedByBroker = false;
-        AmqpConnection ackConn = null;
+        AmqpConnection? ackConn = null;
         if (cls == AmqpConstants.CLASS_CHANNEL && mtd == AmqpConstants.METHOD_CHANNEL_CLOSE) {
             int code = r.ReadShort();
             string text = r.ReadShortString();
@@ -697,7 +697,7 @@ public class AmqpChannel : IDisposable {
         }
     }
 
-    private void HandleHeaderFrame(byte[] payload) {
+    private void HandleHeaderFrame(byte[]? payload) {
         if (payload == null || payload.Length < 14) { return; }
         AmqpReader r = new AmqpReader(payload);
         int cls = r.ReadShort();
@@ -714,7 +714,7 @@ public class AmqpChannel : IDisposable {
                 this.deliveryBodyOffset = 0;
                 return;
             }
-            this.currentDelivery.properties = props;
+            this.currentDelivery!.properties = props;
             this.deliveryBodyRemaining = (int)bodySize;
             this.deliveryBodyBuf = new byte[this.deliveryBodyRemaining];
             this.deliveryBodyOffset = 0;
@@ -724,7 +724,7 @@ public class AmqpChannel : IDisposable {
         }
     }
 
-    private void HandleBodyFrame(byte[] payload) {
+    private void HandleBodyFrame(byte[]? payload) {
         if (this.currentDelivery == null || this.deliveryBodyBuf == null || payload == null || payload.Length == 0) { return; }
         int chunk = payload.Length;
         if (chunk > this.deliveryBodyRemaining) { chunk = this.deliveryBodyRemaining; }
@@ -739,21 +739,22 @@ public class AmqpChannel : IDisposable {
 
     private void FinishCurrentDelivery() {
         if (this.currentDelivery == null) { return; }
-        this.currentDelivery.bodyBytes = this.deliveryBodyBuf;
-        this.currentDelivery.bodyLen = this.deliveryBodyOffset;
-        AmqpMessage msg = this.currentDelivery;
+        this.currentDelivery!.bodyBytes = this.deliveryBodyBuf;
+        this.currentDelivery!.bodyLen = this.deliveryBodyOffset;
+        AmqpMessage? msg = this.currentDelivery;
         this.currentDelivery = null;
         this.deliveryBodyBuf = null;
 
         // 查找消费者并异步调度触发回调
-        AmqpConsumer c = null;
+        AmqpConsumer? c = null;
         lock (this.syncLock) {
             if (this.consumers != null) {
-                this.consumers.TryGetValue(msg.consumerTag, out c);
+                AmqpConsumer cTmp;
+                if (this.consumers!.TryGetValue(msg!.consumerTag, out cTmp)) { c = cTmp; }
             }
         }
         if (c != null && c.handler != null) {
-            this.lastDeliveryTask = Task.Spawn(c.handler(this, msg));
+            this.lastDeliveryTask = Task.Spawn(c.handler!(this, msg));
         }
     }
 }

@@ -7,12 +7,12 @@ public async delegate void AmqpMessageHandler(AmqpChannel channel, AmqpMessage m
 
 // 消费者注册与回调绑定模型。
 public class AmqpConsumer {
-    public string queue;
+    public string? queue;
     public string consumerTag;
     public bool autoAck;
-    public AmqpMessageHandler handler;
+    public AmqpMessageHandler? handler;
 
-    public AmqpConsumer(string queue, string consumerTag, bool autoAck, AmqpMessageHandler handler) {
+    public AmqpConsumer(string? queue, string consumerTag, bool autoAck, AmqpMessageHandler? handler) {
         this.queue = queue;
         this.consumerTag = consumerTag;
         this.autoAck = autoAck;
